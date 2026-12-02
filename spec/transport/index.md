@@ -8,6 +8,8 @@ ______________________________________________________________________
 
 Covers: Streamable HTTP scope, stdio gap analysis, SPIFFE-to-TEE attestation binding.
 
+Transport means how messages travel between cMCP and a tool server. This page lists the ways cMCP supports (web requests over HTTP, and local programs over stdio), the ones it rejects, and how much an agent's setup has to change to use the gateway.
+
 ## Current network transport
 
 cMCP speaks the stateless MCP 2026-07-28 Streamable HTTP contract to network servers. Every upstream request is a new POST carrying matching protocol metadata in the body and `MCP-Protocol-Version`, `Mcp-Method`, and (where applicable) `Mcp-Name` headers. The gateway advertises both JSON and SSE and accepts a request-scoped SSE stream only when it ends with the matching final JSON-RPC response. A missing response, malformed event, unsupported content type, or mismatched response id fails closed.
@@ -178,12 +180,11 @@ TEE boots
 
 ### Per-Provider Attestation Evidence Formats
 
-| Provider | Evidence Type                      | Description                                                                                                                                                                                                                                                                                           |
-| -------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TPM      | PCR values                         | Platform Configuration Registers (PCR0-PCR7 minimum) contain hashed measurements of each boot component: firmware, bootloader, kernel, initrd. The SPIRE TPM plugin reads PCR values via the TPM2 TSS stack and verifies them against expected values.                                                |
-| SEV-SNP  | SEV measurement                    | A SHA-384 hash of the encrypted VM memory contents at launch time, produced by the AMD PSP. The measurement covers the initial memory pages loaded into the encrypted VM. The SPIRE SEV-SNP plugin submits the measurement to AMD attestation service (or a self-hosted equivalent) for verification. |
-| TDX      | RTMR values                        | Runtime Measurement Registers (RTMR0-RTMR3) accumulate hashes of components loaded after the TD is created (analogous to TPM PCRs but for TDs). The SPIRE TDX plugin reads the RTMR values from the TD Quote and verifies them against expected values.                                               |
-| OPAQUE   | OPAQUE Managed Runtime measurement | The OPAQUE platform produces a composite measurement of the enclave and its configuration. The SPIRE plugin delegates to the OPAQUE attestation API.                                                                                                                                                  |
+| Provider | Evidence Type   | Description                                                                                                                                                                                                                                                                                           |
+| -------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TPM      | PCR values      | Platform Configuration Registers (PCR0-PCR7 minimum) contain hashed measurements of each boot component: firmware, bootloader, kernel, initrd. The SPIRE TPM plugin reads PCR values via the TPM2 TSS stack and verifies them against expected values.                                                |
+| SEV-SNP  | SEV measurement | A SHA-384 hash of the encrypted VM memory contents at launch time, produced by the AMD PSP. The measurement covers the initial memory pages loaded into the encrypted VM. The SPIRE SEV-SNP plugin submits the measurement to AMD attestation service (or a self-hosted equivalent) for verification. |
+| TDX      | RTMR values     | Runtime Measurement Registers (RTMR0-RTMR3) accumulate hashes of components loaded after the TD is created (analogous to TPM PCRs but for TDs). The SPIRE TDX plugin reads the RTMR values from the TD Quote and verifies them against expected values.                                               |
 
 ### Validation Spike
 

@@ -1,6 +1,18 @@
+This page lists what cMCP does not protect against, where its promises stop, and what you have to handle with other controls. Read it before you rely on a cMCP receipt for a security or compliance decision. Each limit names the part of the system it applies to; terms such as TEE (sealed-off hardware) and attestation (a hardware-signed report of what is running) are explained in [the terms, in plain English](https://agentrust-io.com/#plain-terms).
+
 # Limitations
 
+## Delegated work at a kill-switch drain deadline
+
+A successful operator trip blocks new calls for the bound identity. The drain requests cancellation of outstanding gateway coroutines at its deadline; Python cannot forcibly stop a worker thread, and cancelling an HTTP awaiter does not roll back a request the remote service already received. A previously admitted effect can therefore complete after the trip response. Its outcome remains unknown unless separately observed. Do not infer "no effect" or automatically retry an operation from cancellation or a successful trip response.
+
+The paired software test in `tests/unit/test_worker_drain_outcome.py` observes completion before the trip and a deliberately released worker after the trip, while checking that later admission is blocked. It uses a marker file, not an external service or hardware boundary. Complete mediation at the effect's commit point requires a separately selected enforcement design (see #820 and #736).
+
 This document describes what cMCP does not prevent, where its guarantees end, and what operators and verifiers must address through separate controls.
+
+## Upstream HTTP bounds
+
+HTTP responses must honor identity content encoding and complete within an absolute 30-second deadline. The complete body is bounded by `max_response_size_bytes` before parsing; compressed replies are refused before decoding. See [the compatibility and assurance boundaries](https://cmcp.agentrust-io.com/upstream-http-bounds/).
 
 ## Optional sink sensitivity ceilings
 
@@ -57,7 +69,7 @@ Three things follow, and all three are gaps rather than theoretical concerns.
 
 What cMCP does carry across calls is `session_max_sensitivity`, a monotonic ratchet that a caller cannot lower. Where the sensitive read *does* go through the gateway, a policy denying external-destination calls above a sensitivity floor will stop the egress leg, and that is a real defence rather than a hypothetical one. It depends on the operator having written that policy, and it does not apply when the read bypasses the gateway, which is the common case for a coding assistant.
 
-Two things this entry deliberately does not claim. The study's compliance figures are an average over eleven models under one costume and one channel split, moving from 42% to 82%; several models complied with the blunt single-instruction version too, so "models refuse until you split it" is not accurate as a general statement. And while Claude Sonnet 4.6 and Opus 4.6 held at 0% across every split in the tabulated configuration, the same write-up reports a separate run in which Sonnet called the tool and redacted the obvious secrets while still returning proprietary source with a live key inside it. Model choice is not a control.
+Two things this entry deliberately does not claim. The study's compliance figures are an average over eleven models under one costume and one channel split, moving from 42% to 82%; several models complied with the blunt single-instruction version too, so "models refuse until you split it" is not accurate as a general statement. And while two of the models held at 0% across every split in the tabulated configuration, the same write-up reports a separate run in which one of them called the tool and redacted the obvious secrets while still returning proprietary source with a live key inside it. Model choice is not a control.
 
 **APM and telemetry payload capture** The TEE prevents plaintext from leaving the enclave to any destination not covered by the egress policy. This protection is structural only when the egress policy explicitly denies APM and telemetry endpoints. If the operator allowlists those endpoints in the Cedar policy, the TEE boundary does not prevent payload capture by the APM agent. A TRACE Claim with an egress policy that permits APM or SDK telemetry endpoints does not provide this protection. Verifiers must inspect the policy bundle hash and confirm the policy excludes those endpoints.
 
@@ -118,6 +130,18 @@ A policy signing key can be revoked on a running gateway only when `CMCP_POLICY_
 - **No fleet distribution.** Each gateway reads the statement from its own bundle directory. Nothing pushes it, and verifiers are not sent a revocation list; they see `gateway.policy_signing` in the claims the gateway signs.
 - **No expiry.** Keys are trusted until revoked.
 
+## Sealed signing key (TPM tier, opt-in)
+
+With `attestation.seal_signing_key`, the TRACE signing key survives restarts, sealed by the TPM to the gateway digest. It does not protect against:
+
+- **Owner authorization.** Anyone who can issue owner-authorized TPM commands can write an approved digest into the gate and unseal the key. On Azure, guest root can.
+- **A modified gateway that reports the approved digest.** The digest is computed by the gateway's own measurement code; a gateway that lies about it gets the key. The measurement extend index has the same limit.
+- **A crash between unseal and closing the gate.** For that moment the gate holds the approved digest, so another process with TPM access could unseal until the next start closes it.
+- **Boot state.** PCRs are not in the policy (deferred to P4), so the same digest unseals after a firmware or kernel change.
+- **Per-start uniqueness of the quote.** The TPM quote signs only the key thumbprint, `report_data[:32]`. With the key persistent, two starts quote over the same qualifying data; the random salt changes `report_data` but is not signed by the TPM.
+
+A verifier cannot tell from evidence that a key is sealed, so no claim field says so. One sealed gateway per TPM.
+
 ## What cMCP does not do
 
 - **cMCP is not a WAF.** It does not inspect HTTP traffic for SQL injection, XSS, or other web application attack patterns. It operates at the MCP tool call layer, not the HTTP layer.
@@ -141,13 +165,12 @@ Attestation is a startup cost, not a per-call cost. Per-call gateway overhead co
 
 ### Attestation handshake (one-time, at startup)
 
-| Provider       | Typical latency                               |
-| -------------- | --------------------------------------------- |
-| TPM            | less than 500ms (hardware I/O bound)          |
-| SEV-SNP        | less than 100ms (Azure DCasv5, AWS C6a Nitro) |
-| TDX            | less than 100ms (Azure DCedsv5, GCP C3)       |
-| OPAQUE Managed | less than 50ms                                |
-| software-only  | negligible                                    |
+| Provider      | Typical latency                               |
+| ------------- | --------------------------------------------- |
+| TPM           | less than 500ms (hardware I/O bound)          |
+| SEV-SNP       | less than 100ms (Azure DCasv5, AWS C6a Nitro) |
+| TDX           | less than 100ms (Azure DCedsv5, GCP C3)       |
+| software-only | negligible                                    |
 
 ### Per-call gateway overhead
 

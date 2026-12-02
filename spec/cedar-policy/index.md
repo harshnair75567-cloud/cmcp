@@ -4,6 +4,8 @@ Draft
 
 Status: Draft v0.1 · Stability: Unstable: expect breaking changes before v1.0
 
+Cedar is a small language for writing access rules, such as which agent may call which tool. This page defines how cMCP packages those rules, how it applies them to each tool call, and the modes that decide whether a denied call is blocked or only recorded. Read it if you write or review policies; the [Cedar policy walkthrough](https://cmcp.agentrust-io.com/tutorials/cedar-policy-walkthrough/index.md) covers the same ground by example.
+
 This document specifies the Cedar policy bundle format, policy expression examples, enforcement modes, evaluation decision flow, and related governance features for the cMCP Runtime.
 
 ______________________________________________________________________
@@ -125,8 +127,8 @@ forbid(
   resource
 )
 when {
-  context.session_sensitivity == "hipaa_phi" &&
-  resource.server_domain == "uncovered"
+  context.session_max_sensitivity == "hipaa_phi" &&
+  !context.baa_covered
 };
 ```
 
@@ -194,16 +196,25 @@ ______________________________________________________________________
 1.  Receive MCP tool call request
       inputs: tool_name, arguments, session_id, workflow_id (if present)
 
-2.  Build Cedar evaluation context:
+2.  Build Cedar evaluation context (the same keys at ingress and at egress):
       {
-        tool_name,
+        arguments,                // the call's arguments
         server_identity,
-        server_domain,
-        session_sensitivity,
-        workflow_id,
-        workflow_allowed_tools,
-        user_identity           // if available
+        compliance_domain,
+        baa_covered,
+        destination_class,
+        session_max_sensitivity,  // string label
+        attestation_platform,
+        egress,                   // false at ingress, true at egress
+        sensitivity_level,        // integer rank of session_max_sensitivity
+        injection_events,
+        reset_count,
+        response_size_bytes,      // 0 at ingress
+        workflow_id               // only when the caller declared one
       }
+      An Allow that Cedar reaches with evaluation errors is denied, so a
+      policy that reads a key outside this list, or workflow_id without
+      `context has workflow_id`, denies the call.
 
 3.  Evaluate Cedar policies against:
       (principal, Action::"call_tool", resource) with context

@@ -1,6 +1,6 @@
 # Cedar Policy Walkthrough
 
-Write and test Cedar policies that control which tools a cMCP-governed agent can call.
+This page is for whoever decides what an AI agent is allowed to do through cMCP. You write the rules in Cedar, a small open-source language for access rules, and by the end you have a permissive rule set for local testing, a stricter one for production, and a way to test both before the gateway uses them.
 
 ## What you'll learn
 
@@ -20,35 +20,41 @@ ______________________________________________________________________
 
 ## Understand the entity model
 
-cMCP evaluates every tool call against Cedar policies using three entities:
+Every Cedar rule talks about three things: who is asking (the principal), what they want to do (the action) and what they want to do it to (the resource). cMCP fills these in for each tool call like this:
 
-| Entity role | cMCP type                   | Example value                         |
-| ----------- | --------------------------- | ------------------------------------- |
-| `principal` | `cMCP::Principal`           | session that initiated the call       |
-| `action`    | `cMCP::Action::"call_tool"` | fixed: all tool calls use this action |
-| `resource`  | `cMCP::Resource`            | the tool being called                 |
+| Entity role | cMCP type  | Example value                                               |
+| ----------- | ---------- | ----------------------------------------------------------- |
+| `principal` | `Agent`    | `Agent::"anonymous"` by default, or the supplied `agent_id` |
+| `action`    | `Action`   | `Action::"ReadFile"` for `read_file`                        |
+| `resource`  | `Resource` | `Resource::"salesforce.contacts"` for that tool             |
 
-The principal carries `session_id` and `workflow_id`. The resource carries `tool_name` and `server_domain`. Cedar also receives a `context` record with `session_max_sensitivity` and `workflow_id`.
+The basic rule: a tool call is refused unless at least one `permit` rule matches it and no `forbid` rule does. A matching `forbid` always wins.
 
-A tool call is denied unless at least one `permit` rule matches and no `forbid` rule matches. Cedar evaluates `forbid` before `permit`, so a `forbid` always wins.
+Technical detail: how the runtime builds the Cedar request
+
+The runtime supplies entity identifiers only, with no principal or resource attributes. Match a tool using its resource UID, not `resource.tool_name`. Session and workflow values belong to the `context` record, including `session_max_sensitivity` and `workflow_id`.
+
+Actions are derived from the tool name by splitting on underscores, capitalizing each part, and joining them: `read_file` becomes `ReadFile`, and `crm.get_customer` becomes `Crm.getCustomer`. They are not a fixed `call_tool` action. The examples below use an action wildcard and constrain resources instead.
+
+Cedar evaluates `forbid` before `permit`, which is why a `forbid` always wins.
 
 ______________________________________________________________________
 
 ## Write a minimal allow-all policy
 
-This policy is appropriate for local development. It permits every tool call unconditionally.
+This policy is only for trying things on your own machine. It allows every tool call.
 
 Create `policies/allow-all.cedar`:
 
 ```
 permit (
   principal,
-  action == cMCP::Action::"call_tool",
+  action,
   resource
 );
 ```
 
-Add a `policies/manifest.json` so cMCP can compute the bundle hash:
+Add a `policies/manifest.json` so cMCP can compute the bundle hash, a fingerprint of all your policy files that goes into every signed record:
 
 ```
 {
@@ -59,10 +65,10 @@ Add a `policies/manifest.json` so cMCP can compute the bundle hash:
 }
 ```
 
-Add a minimal `policies/schema.cedarschema` (one line, no whitespace):
+Add `policies/schema.cedarschema`, which tells Cedar what the three tools used below look like. Add an action entry for any other tool you use. This schema covers only the requests in this tutorial, not every field the gateway may supply, and its empty namespace matches what the runtime expects.
 
 ```
-{"cMCP":{"entityTypes":{"Principal":{"memberOfTypes":[],"shape":{"type":"Record","attributes":{"session_id":{"type":"String","required":true},"workflow_id":{"type":"String","required":true}}}},"Resource":{"memberOfTypes":[],"shape":{"type":"Record","attributes":{"tool_name":{"type":"String","required":true}}}}},"actions":{"call_tool":{"appliesTo":{"principalTypes":["cMCP::Principal"],"resourceTypes":["cMCP::Resource"],"context":{"type":"Record","attributes":{"session_max_sensitivity":{"type":"String","required":true},"workflow_id":{"type":"String","required":true}}}}}}}}
+{"":{"entityTypes":{"Agent":{"memberOfTypes":[],"shape":{"type":"Record","attributes":{}}},"Resource":{"memberOfTypes":[],"shape":{"type":"Record","attributes":{}}}},"actions":{"Crm.getCustomer":{"appliesTo":{"principalTypes":["Agent"],"resourceTypes":["Resource"],"context":{"type":"Record","attributes":{"session_max_sensitivity":{"type":"String","required":true},"workflow_id":{"type":"String","required":true}}}}},"Kyc.verifyIdentity":{"appliesTo":{"principalTypes":["Agent"],"resourceTypes":["Resource"],"context":{"type":"Record","attributes":{"session_max_sensitivity":{"type":"String","required":true},"workflow_id":{"type":"String","required":true}}}}},"Salesforce.contacts":{"appliesTo":{"principalTypes":["Agent"],"resourceTypes":["Resource"],"context":{"type":"Record","attributes":{"session_max_sensitivity":{"type":"String","required":true},"workflow_id":{"type":"String","required":true}}}}}}}}
 ```
 
 Start the runtime with dev mode:
@@ -75,61 +81,55 @@ ______________________________________________________________________
 
 ## Write a production policy
 
-Production policies should be explicit about what is permitted and deny everything else. This policy allows a specific workflow to call a named set of tools, blocks calls when PII is in session, and denies all other calls by default.
+A production policy should list exactly what is allowed and refuse everything else. This one lets one named workflow call a short list of tools, blocks `salesforce.contacts` once personal data (PII) has entered the session, and refuses every other call.
 
-Create `policies/production.cedar`:
+Replace `policies/allow-all.cedar` with `policies/production.cedar`. Do not leave the allow-all file in the folder: cMCP reads every `.cedar` file together, and its broad permit would let through calls outside this workflow and tool list. Run in enforcing mode to actually block refused calls; advisory mode only logs them and lets them through.
+
+Write `policies/production.cedar`:
 
 ```
 // Permit the customer-onboarding workflow to call approved tools only
 permit (
   principal,
-  action == cMCP::Action::"call_tool",
+  action,
   resource
 )
 when {
   context.workflow_id == "customer_onboarding" &&
-  resource.tool_name in ["crm.get_customer", "kyc.verify_identity", "salesforce.contacts"]
+  resource in [Resource::"crm.get_customer", Resource::"kyc.verify_identity", Resource::"salesforce.contacts"]
 };
 
 // Block salesforce.contacts when the session has reached PII sensitivity
 forbid (
   principal,
-  action == cMCP::Action::"call_tool",
+  action,
   resource
 )
 when {
   context.session_max_sensitivity == "pii" &&
-  resource.tool_name == "salesforce.contacts"
+  resource == Resource::"salesforce.contacts"
 };
-
-// Explicit default-deny: Cedar is default-deny already, but this makes it
-// auditable: the bundle hash changes if this rule is removed
-forbid (
-  principal,
-  action == cMCP::Action::"call_tool",
-  resource
-);
 ```
 
-The explicit `forbid` at the bottom ensures that removing all `permit` rules does not silently open access: the default deny is now tamper-evident (changing it changes the bundle hash).
+Cedar already refuses any call that no `permit` matches, so you do not need a catch-all refusal. Do not add an unconditional `forbid` for that purpose: it would override every `permit` and block approved calls too. Removing all permits also refuses everything. Any change to a policy file, even one byte, changes the bundle hash.
 
 ______________________________________________________________________
 
 ## Test a policy with the cedar CLI
 
-Before loading a policy bundle into the runtime, test it locally with the `cedar` CLI. Install it with `cargo install cedar-policy-cli`. This lets you verify decisions without starting the gateway.
+You can check what your rules decide without starting the gateway, using the `cedar` command-line tool. Install it with `cargo install cedar-policy-cli`.
 
 ```
 cedar authorize \
   --policies policies/production.cedar \
   --schema policies/schema.cedarschema \
-  --principal 'cMCP::Principal::"s1"' \
-  --action 'cMCP::Action::"call_tool"' \
-  --resource 'cMCP::Resource::"crm.get_customer"' \
+  --principal 'Agent::"anonymous"' \
+  --action 'Action::"Crm.getCustomer"' \
+  --resource 'Resource::"crm.get_customer"' \
   --context '{"session_max_sensitivity":"public","workflow_id":"customer_onboarding"}'
 ```
 
-Expected output: `ALLOW`
+Expected decision: `Allow`. The names and values in this command match what the runtime sends for the same call.
 
 Test the forbid rule:
 
@@ -137,42 +137,46 @@ Test the forbid rule:
 cedar authorize \
   --policies policies/production.cedar \
   --schema policies/schema.cedarschema \
-  --principal 'cMCP::Principal::"s1"' \
-  --action 'cMCP::Action::"call_tool"' \
-  --resource 'cMCP::Resource::"salesforce.contacts"' \
+  --principal 'Agent::"anonymous"' \
+  --action 'Action::"Salesforce.contacts"' \
+  --resource 'Resource::"salesforce.contacts"' \
   --context '{"session_max_sensitivity":"pii","workflow_id":"customer_onboarding"}'
 ```
 
-Expected output: `DENY`
+Expected decision: `Deny`.
 
 ______________________________________________________________________
 
 ## Common mistakes
 
-**Missing `when` condition on a permit rule.** A `permit` without a `when` block allows all matching calls unconditionally. Always scope permits to at least a `workflow_id` or tool name list:
+**Missing `when` condition on a permit rule.** A `permit` without a `when` block allows every call it matches, with no further check. Always limit a permit to at least a `workflow_id` or a list of tool names:
 
 ```
 // Wrong: permits every tool call from every principal
-permit (principal, action == cMCP::Action::"call_tool", resource);
+permit (principal, action, resource);
+```
 
-// Right: scoped to a workflow and tool list
-permit (principal, action == cMCP::Action::"call_tool", resource)
+Use this scoped alternative instead; do not combine it with the broad permit above:
+
+```
+// Scoped to a workflow and tool list
+permit (principal, action, resource)
 when {
   context.workflow_id == "my_workflow" &&
-  resource.tool_name in ["tool_a", "tool_b"]
+  resource in [Resource::"tool_a", Resource::"tool_b"]
 };
 ```
 
-**Overly permissive resource match.** If the `resource` clause is just `resource` (wildcard), the rule applies to every tool. In a production policy, always bind the resource to a specific tool name or a named list.
+**Resource match that is too broad.** If the `resource` part of a rule is just `resource`, the rule applies to every tool. In production, always name a specific tool or a list of tools.
 
-**Forgetting that `forbid` always wins.** If you have both a `permit` and a `forbid` that match the same call, the call is denied. Order in the policy file does not matter; Cedar semantics are: any `forbid` match overrides all `permit` matches.
+**Forgetting that `forbid` always wins.** If a `permit` and a `forbid` both match the same call, the call is refused. The order of rules in the file makes no difference.
 
-**Changing the schema without recomputing the bundle hash.** The bundle hash covers the schema file. Any change to `schema.cedarschema` changes the hash and invalidates `CMCP_POLICY_HASH`. After every schema or policy file change, recompute the bundle hash and update the env var before restarting the runtime.
+**Changing the schema without recomputing the bundle hash.** The bundle hash includes the schema file, so any change to `schema.cedarschema` changes the hash, and a pinned `CMCP_POLICY_HASH` no longer matches. After every schema or policy change, recompute the bundle hash and update that variable before restarting the runtime.
 
 ______________________________________________________________________
 
 ## Summary
 
-You wrote a minimal dev policy and a production policy with workflow scoping, a PII-triggered forbid, and an explicit default-deny. You tested both with the `cedar` CLI before loading them into the runtime. Any change to the policy bundle changes the `policy_bundle.hash` field in TRACE Claims, making the active policy tamper-evident.
+You wrote an allow-all policy for testing and a production policy that is limited to one workflow, blocks a tool once personal data is present, and refuses everything else by default. You tested both with the `cedar` tool before the gateway used them. Because any change to the policy files changes the `policy_bundle.hash` field in the signed TRACE claim (cMCP's per-session record), anyone checking the claim can tell exactly which policy was running.
 
-Related tutorials: [Verify a TRACE claim](https://cmcp.agentrust-io.com/tutorials/verifying-a-trace-claim/index.md): confirm the policy hash in a produced claim matches what you deployed. [Multi-tenant deployment](https://cmcp.agentrust-io.com/tutorials/multi-tenant-config/index.md): run per-tenant policy bundles with separate hashes.
+Related tutorials: [Verify a TRACE claim](https://cmcp.agentrust-io.com/tutorials/verifying-a-trace-claim/index.md) shows how to confirm the policy hash in a claim matches what you deployed, and [Multi-tenant deployment](https://cmcp.agentrust-io.com/tutorials/multi-tenant-config/index.md) covers separate policies, each with its own hash, for different customers.

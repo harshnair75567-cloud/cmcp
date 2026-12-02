@@ -2,6 +2,8 @@
 
 Status: Draft v0.1
 
+This is the top-level design for cMCP. It explains the problems the gateway is meant to solve for teams whose AI agents call outside tools over MCP (the Model Context Protocol), how the parts fit together, and what Phase 1 and Phase 2 each cover. Read it first if you are reviewing the design or building against it; the detailed rules are in the pages listed in the [specification index](https://cmcp.agentrust-io.com/spec-index/index.md), and the main terms are explained [in plain English on the AgenTrust site](https://agentrust-io.com/#plain-terms).
+
 Architectural conviction: in the agent era, the agent-to-tool boundary is a primary control surface, not a backup to deterministic backends. Primary control surfaces must be tamper-evident in hardware. Phase 1 attests that boundary on the consumer side (the gateway). Phase 2 attests it on the provider side (the server).
 
 ______________________________________________________________________
@@ -250,14 +252,13 @@ ______________________________________________________________________
 
 ## 9. Attestation Provider Hierarchy
 
-| Provider | Hardware                                             | Assurance |
-| -------- | ---------------------------------------------------- | --------- |
-| tpm      | TPM 2.0 / vTPM                                       | Medium    |
-| sev-snp  | AMD SEV-SNP (Azure DCasv5, AWS C6a Nitro)            | High      |
-| tdx      | Intel TDX (Azure DCedsv5, GCP C3)                    | High      |
-| opaque   | OPAQUE Managed Runtime (opt-in; not yet implemented) | n/a       |
+| Provider | Hardware                                  | Assurance |
+| -------- | ----------------------------------------- | --------- |
+| tpm      | TPM 2.0 / vTPM                            | Medium    |
+| sev-snp  | AMD SEV-SNP (Azure DCasv5, AWS C6a Nitro) | High      |
+| tdx      | Intel TDX (Azure DCedsv5, GCP C3)         | High      |
 
-Auto-detection probe order: `tpm -> sev-snp -> tdx`. The first provider whose `detect()` succeeds is selected. `opaque` is a not-yet-implemented placeholder: it is excluded from auto-detect, and selecting it explicitly raises `ATTESTATION_PROVIDER_NOT_IMPLEMENTED` rather than falling through silently. If no hardware provider is detected, the gateway starts only under `CMCP_DEV_MODE=1` (a non-attested software-only fallback) and otherwise refuses to start. Default `enforcement_mode` is `enforcing`.
+Auto-detection probe order: `tpm -> sev-snp -> tdx`. The first provider whose `detect()` succeeds is selected. If no hardware provider is detected, the gateway starts only under `CMCP_DEV_MODE=1` (a non-attested software-only fallback) and otherwise refuses to start. Default `enforcement_mode` is `enforcing`.
 
 ______________________________________________________________________
 
@@ -282,7 +283,7 @@ In scope:
 - Session-context sensitivity tagging and bleed detection
 - Tool catalog binding (tool name to specific upstream server identity)
 - TRACE Claim generation and signing
-- Hardware attestation: TPM, SEV-SNP, TDX (OPAQUE Managed is an opt-in placeholder, not yet implemented)
+- Hardware attestation: TPM, SEV-SNP, TDX
 - Enforcement modes: enforcing, advisory, silent
 - Egress policy: allow/deny/redact per tool and per field
 - Per-session TRACE Claim with call summary
